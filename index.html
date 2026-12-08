@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Visualizador</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #000; color: #fff; font: 14px system-ui, sans-serif; overflow: hidden; }
+  canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; transition: filter 1.5s; }
+  #puntos { display: none; background: #000; }
+  #particulas { position: fixed; inset: 0; transition: filter 1.5s; }
+  [hidden] { display: none !important; }
+  select { padding: 4px; border-radius: 6px; }
+  #panel { position: fixed; left: 12px; bottom: 12px; width: 340px; max-width: calc(100vw - 24px);
+           max-height: calc(100vh - 24px); overflow: auto; padding: 12px; border-radius: 12px;
+           background: rgba(0,0,0,.7); display: grid; gap: 8px; }
+  body.oculto #panel { opacity: 0; pointer-events: none; }
+  #video { width: 100%; aspect-ratio: 16/9; border: 0; border-radius: 8px; display: none; }
+  input[type=url] { width: 100%; padding: 8px; border-radius: 6px; border: 0; }
+  button { padding: 8px; border-radius: 6px; border: 0; cursor: pointer; background: #7b3ff2; color: #fff; }
+  label { display: grid; grid-template-columns: 90px 1fr; align-items: center; }
+  .fila { display: flex; gap: 8px; }
+  .fila button { flex: 1; }
+  small { color: #bbb; }
+</style>
+</head>
+<body>
+<canvas id="lienzo"></canvas>
+<canvas id="barras" hidden></canvas>
+<canvas id="tresd" hidden></canvas>
+<div id="particulas" hidden></div>
+<canvas id="puntos"></canvas>
+
+<div id="panel">
+  <iframe id="video" allow="autoplay; encrypted-media" title="Reproductor"></iframe>
+  <form id="formulario" class="fila">
+    <input id="link" type="url" placeholder="Link de YouTube o Spotify" required>
+    <button>Poner (1·P)</button>
+  </form>
+  <button id="escuchar">🎧 Que reaccione a la música (2·M)</button>
+  <label>Modo <select id="modo">
+    <option value="efectos">Psicodélico</option>
+    <option value="barras">Barras tipo XP</option>
+    <option value="tresd">3D</option>
+    <option value="particulas">Partículas</option>
+  </select></label>
+  <label>Golpe <input id="golpe" type="range" min="0" max="3" step="0.1" value="1"></label>
+  <label>Tema <select id="tema">
+    <option value="normal">Normal</option>
+    <option value="pastel">Pastel</option>
+    <option value="vivo">Colores vivos</option>
+    <option value="puntos">Puntillismo</option>
+    <option value="raro">Cosas raras</option>
+  </select></label>
+  <button id="aleatorio">🎲 Aleatorio: apagado (3·A)</button>
+  <label>Intensidad<input id="intensidad" type="range" min="0" max="4" step="0.1" value="1.5"></label>
+  <label>Velocidad <input id="velocidad" type="range" min="0.2" max="2.5" step="0.1" value="1"></label>
+  <label>Color <input id="color" type="range" min="0" max="360" value="0"></label>
+  <label>Saturación <input id="saturacion" type="range" min="0" max="3" step="0.1" value="1.2"></label>
+  <label>Cambiar cada <input id="cada" type="range" min="5" max="90" value="25"></label>
+  <div class="fila">
+    <button id="siguiente">Otro efecto (4·N)</button>
+    <button id="completa">Pantalla completa (5·F)</button>
+  </div>
+  <small id="estado">Cargando…</small>
+  <small>Otro tema: 6·T. Esconder panel: 7·H. Otro modo: 8·V. Ojo: hay luces y destellos fuertes.</small>
+</div>
+
+<script src="https://unpkg.com/butterchurn@2.6.7/lib/butterchurn.min.js"></script>
+<script src="https://unpkg.com/butterchurn-presets@2.4.7/lib/butterchurnPresets.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const estado = texto => { $('estado').textContent = texto; };
+
+let audio, visualizador, volumen, presets, nombres;
+let flujo, fuente, ultimoCambio = 0, anterior = 0;
+
+function iniciar() {
+  const Butterchurn = window.butterchurn.default || window.butterchurn;
+  const Paquete = window.butterchurnPresets.default || window.butterchurnPresets;
+  presets = Paquete.getPresets();
+  nombres = Object.keys(presets);
+
+  audio = new AudioContext();
+  volumen = audio.createGain();   // la "intensidad": amplifica lo que escucha el visualizador
+  volumen.gain.value = +$('intensidad').value;
+
+  visualizador = Butterchurn.createVisualizer(audio, $('lienzo'), { width: innerWidth, height: innerHeight });
+  visualizador.connectAudio(volumen);
+  prepararOido();
+  ajustarTamano();
+  otroEfecto(0);
+  requestAnimationFrame(dibujar);
+  estado('Pega un link y después activa la música.');
+}
+
+function ajustarTamano() {
+  const escala = Math.min(devicePixelRatio, 2);
+  $('lienzo').width = innerWidth * escala;
+  $('lienzo').height = innerHeight * escala;
+  visualizador.setRendererSize(innerWidth * escala, innerHeight * escala);
+}
+
+function otroEfecto(mezcla = 3) {
+  const nombre = nombres[Math.floor(Math.random() * nombres.length)];
+  visualizador.loadPreset(presets[nombre], mezcla);
+  ultimoCambio = performance.now();
+}
+
+function dibujar(ahora) {
+  const delta = Math.min((ahora - (anterior || ahora)) / 1000, 0.1) || 1 / 60;
+  anterior = ahora;
+  if (ahora - ultimoCambio > $('cada').value * 1000) otroEfecto();
+  requestAnimationFrame(dibujar);
+  escuchar();
+  const modo = $('modo').value;
+  try {
+    if (modo === 'efectos') visualizador.render({ elapsedTime: delta * $('velocidad').value });
+    else if (modo === 'barras') pintarBarras();
+    else if (modo === 'tresd') pintar3D(delta * $('velocidad').value);
+    else if (modo === 'particulas') moverParticulas();
+    darGolpe();
+    if ($('tema').value === 'puntos') pintarPuntos();
+  } catch (error) { console.error(error); }
+}
+
+// ---------- NUESTRA reacción a la música ----------
+// Sin suavizado, para que responda al tiro. graves/medios/agudos van de 0 a 1.
+let analizador, espectro, graves = 0, medios = 0, agudos = 0;
+let promedio = 0, maximo = 0, pulso = 0, hayGolpe = false, ultimoGolpe = 0;
+
+function prepararOido() {
+  analizador = audio.createAnalyser();
+  analizador.fftSize = 1024;
+  analizador.smoothingTimeConstant = 0;
+  espectro = new Float32Array(analizador.frequencyBinCount);
+  volumen.connect(analizador);
+}
+
+function fuerzaEntre(desde, hasta) {
+  let suma = 0;
+  for (let i = desde; i < hasta; i++) suma += Math.pow(10, espectro[i] / 20);
+  return suma / (hasta - desde);
+}
+
+function escuchar() {
+  analizador.getFloatFrequencyData(espectro);
+  const bajo = fuerzaEntre(1, 5);
+  maximo = Math.max(bajo, maximo * 0.995, 0.002);
+  graves = bajo / maximo;
+  medios = Math.min(1, fuerzaEntre(5, 43) / maximo * 3);
+  agudos = Math.min(1, fuerzaEntre(43, 200) / maximo * 8);
+
+  const ahora = performance.now();
+  // Golpe = el bajo sube de repente respecto a como venía.
+  hayGolpe = graves > 0.35 && bajo > promedio * 1.35 && ahora - ultimoGolpe > 180;
+  if (hayGolpe) ultimoGolpe = ahora;
+  promedio = promedio * 0.9 + bajo * 0.1;
+  pulso = hayGolpe ? 1 : pulso * 0.85;
+}
+
+const capas = () => [$('lienzo'), $('barras'), $('tresd'), $('particulas'), $('puntos')];
+
+// En cada golpe la imagen da un saltito de tamaño, en cualquier modo.
+function darGolpe() {
+  const escala = `scale(${1 + pulso * 0.05 * $('golpe').value})`;
+  for (const capa of capas()) capa.style.transform = escala;
+}
+
+// ---------- Modo barras (estilo Windows XP, sin librerías) ----------
+const alturas = [];
+function pintarBarras() {
+  const c = $('barras'), p = c.getContext('2d');
+  if (c.width !== innerWidth || c.height !== innerHeight) { c.width = innerWidth; c.height = innerHeight; }
+  p.fillStyle = '#000';
+  p.fillRect(0, 0, c.width, c.height);
+  const total = 64, ancho = c.width / total;
+  for (let i = 0; i < total; i++) {
+    const desde = Math.floor(Math.pow(300, i / total));
+    const hasta = Math.max(desde + 1, Math.floor(Math.pow(300, (i + 1) / total)));
+    let db = -100;
+    for (let j = desde; j < hasta; j++) db = Math.max(db, espectro[j]);
+    const valor = Math.max(0, Math.min(1, (db + 80) / 60 * Math.sqrt($('intensidad').value / 1.5)));
+    alturas[i] = Math.max(valor, (alturas[i] || 0) - 0.03);   // sube al tiro, baja de a poco
+    p.fillStyle = `hsl(${i / total * 280}, 100%, 55%)`;
+    p.fillRect(i * ancho, c.height * (1 - valor * 0.8), ancho - 3, c.height);
+    p.fillStyle = '#fff';
+    p.fillRect(i * ancho, c.height * (1 - alturas[i] * 0.8) - 6, ancho - 3, 4);
+  }
+}
+
+// ---------- Modo 3D (three.js, licencia MIT) ----------
+let tres = null, cargando3D = false;
+async function cargar3D() {
+  if (tres || cargando3D) return;
+  cargando3D = true;
+  try {
+    const THREE = await import('https://unpkg.com/three@0.160.0/build/three.module.js');
+    const pintor = new THREE.WebGLRenderer({ canvas: $('tresd'), antialias: true });
+    const escena = new THREE.Scene();
+    const camara = new THREE.PerspectiveCamera(60, 1, 0.1, 100);
+    camara.position.z = 8;
+    const figura = (geometria) => new THREE.Mesh(geometria, new THREE.MeshBasicMaterial({ wireframe: true }));
+    const bola = figura(new THREE.IcosahedronGeometry(1.6, 2));
+    const aro = figura(new THREE.TorusGeometry(3.4, 0.35, 12, 80));
+    const puntos = new Float32Array(3000);
+    for (let i = 0; i < puntos.length; i++) puntos[i] = (Math.random() - 0.5) * 30;
+    const geometria = new THREE.BufferGeometry();
+    geometria.setAttribute('position', new THREE.BufferAttribute(puntos, 3));
+    const estrellas = new THREE.Points(geometria, new THREE.PointsMaterial({ size: 0.08 }));
+    escena.add(bola, aro, estrellas);
+    tres = { pintor, escena, camara, bola, aro, estrellas, tiempo: 0 };
+  } catch (error) {
+    console.error(error);
+    estado('No cargó el modo 3D.');
+  }
+  cargando3D = false;
+}
+
+function pintar3D(delta) {
+  if (!tres) return;
+  const { pintor, escena, camara, bola, aro, estrellas } = tres;
+  if ($('tresd').width !== innerWidth || $('tresd').height !== innerHeight) {
+    pintor.setSize(innerWidth, innerHeight, false);
+    camara.aspect = innerWidth / innerHeight;
+    camara.updateProjectionMatrix();
+  }
+  const fuerza = $('intensidad').value / 1.5;
+  tres.tiempo += delta;
+  bola.scale.setScalar(1 + graves * 0.7 * fuerza);
+  aro.scale.setScalar(1 + medios * 0.3 * fuerza);
+  bola.rotation.x += delta * (0.4 + medios * 2);
+  bola.rotation.y += delta * 0.6;
+  aro.rotation.x += delta * 0.5;
+  aro.rotation.y += delta * (0.3 + agudos * 2);
+  estrellas.rotation.z += delta * (0.05 + pulso);
+  bola.material.color.setHSL((tres.tiempo * 0.05) % 1, 1, 0.55);
+  aro.material.color.setHSL((tres.tiempo * 0.05 + 0.4) % 1, 1, 0.55);
+  pintor.render(escena, camara);
+}
+
+// ---------- Modo partículas (tsParticles, licencia MIT) ----------
+let nube = null, cargandoNube = false;
+async function cargarParticulas() {
+  if (nube || cargandoNube) return;
+  cargandoNube = true;
+  try {
+    await new Promise((listo, fallo) => {
+      const codigo = document.createElement('script');
+      codigo.src = 'https://cdn.jsdelivr.net/npm/@tsparticles/slim@3.9.1/tsparticles.slim.bundle.min.js';
+      codigo.onload = listo;
+      codigo.onerror = fallo;
+      document.head.append(codigo);
+    });
+    await window.loadSlim(window.tsParticles);
+    nube = await window.tsParticles.load({ id: 'particulas', options: {
+      fullScreen: { enable: false },
+      background: { color: '#000' },
+      particles: {
+        number: { value: 90 },
+        color: { value: ['#ff2d95', '#00e5ff', '#ffe600', '#7cff00', '#a855f7'] },
+        shape: { type: 'circle' },
+        size: { value: { min: 2, max: 8 } },
+        links: { enable: true, distance: 120, color: 'random', opacity: 0.4 },
+        move: { enable: true, speed: 3, outModes: { default: 'bounce' } }
+      }
+    } });
+  } catch (error) {
+    console.error(error);
+    estado('No cargaron las partículas.');
+  }
+  cargandoNube = false;
+}
+
+// En cada golpe revienta un puñado de partículas nuevas.
+function moverParticulas() {
+  if (!nube || !hayGolpe) return;
+  const cuantas = Math.round(10 * $('intensidad').value);
+  const centro = { position: {
+    x: Math.random() * nube.canvas.size.width,
+    y: Math.random() * nube.canvas.size.height
+  } };
+  nube.particles.push(cuantas, centro);
+  const sobran = nube.particles.count - 250;
+  if (sobran > 0) nube.particles.removeQuantity(sobran);
+}
+
+function aplicarModo() {
+  const modo = $('modo').value;
+  $('lienzo').hidden = modo !== 'efectos';
+  $('barras').hidden = modo !== 'barras';
+  $('tresd').hidden = modo !== 'tresd';
+  $('particulas').hidden = modo !== 'particulas';
+  if (modo === 'tresd') cargar3D();
+  if (modo === 'particulas') cargarParticulas();
+}
+
+function otroModo() {
+  $('modo').selectedIndex = ($('modo').selectedIndex + 1) % $('modo').options.length;
+  aplicarModo();
+}
+
+// Convierte un link de YouTube o Spotify (canción o playlist) en la dirección del reproductor.
+function reproductor(texto) {
+  let url;
+  try { url = new URL(texto); } catch { return null; }
+  const host = url.hostname.replace(/^(www|m|music)\./, '');
+
+  if (host === 'open.spotify.com') {
+    const parte = url.pathname.match(/\/(track|playlist|album|episode|show)\/([A-Za-z0-9]+)/);
+    if (!parte) return null;
+    const [, tipo, id] = parte;
+    return {
+      src: `https://open.spotify.com/embed/${tipo}/${id}`,
+      alto: tipo === 'track' || tipo === 'episode' ? '152px' : '352px',
+      aviso: 'Dale play en Spotify y aprieta 🎧.'
+    };
+  }
+
+  let id = null;
+  if (host === 'youtu.be') id = url.pathname.slice(1);
+  else if (host === 'youtube.com') {
+    id = url.searchParams.get('v') || (url.pathname.match(/^\/(shorts|live|embed)\/([^/]+)/) || [])[2];
+  } else return null;
+
+  if (!/^[\w-]{11}$/.test(id || '')) id = null;
+  let lista = url.searchParams.get('list');
+  if (!/^[\w-]+$/.test(lista || '')) lista = null;
+  if (!id && !lista) return null;
+
+  const consulta = lista ? `autoplay=1&list=${lista}` : 'autoplay=1';
+  return {
+    src: `https://www.youtube.com/embed/${id || 'videoseries'}?${consulta}`,
+    alto: '',
+    aviso: 'Ahora aprieta el botón 🎧.'
+  };
+}
+
+$('formulario').addEventListener('submit', evento => {
+  evento.preventDefault();
+  const nuevo = reproductor($('link').value.trim());
+  if (!nuevo) return estado('Ese link no lo reconozco. Usa uno de YouTube o de open.spotify.com.');
+  const marco = $('video');
+  marco.src = nuevo.src;
+  marco.style.display = 'block';
+  marco.style.height = nuevo.alto;
+  marco.style.aspectRatio = nuevo.alto ? 'auto' : '';
+  estado(nuevo.aviso);
+});
+
+$('escuchar').addEventListener('click', async () => {
+  if (!navigator.mediaDevices?.getDisplayMedia) return estado('Usa Chrome o Edge en computador.');
+  try {
+    const nuevo = await navigator.mediaDevices.getDisplayMedia({
+      video: true,
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      preferCurrentTab: true
+    });
+    if (!nuevo.getAudioTracks().length) {
+      nuevo.getTracks().forEach(t => t.stop());
+      return estado('No llegó audio. Intenta de nuevo y activa "compartir audio de la pestaña".');
+    }
+    flujo?.getTracks().forEach(t => t.stop());
+    fuente?.disconnect();
+    flujo = nuevo;
+    await audio.resume();
+    // Solo se conecta al visualizador, no a los parlantes: así no se escucha doble.
+    fuente = audio.createMediaStreamSource(flujo);
+    fuente.connect(volumen);
+    flujo.getAudioTracks()[0].onended = () => estado('Se dejó de compartir el audio.');
+    estado('Escuchando 🎶');
+  } catch {
+    estado('No se dio el permiso para escuchar la pestaña.');
+  }
+});
+
+// Temas: filtros de color que se ponen encima del dibujo.
+const temas = {
+  normal: '',
+  pastel: 'contrast(0.6) brightness(1.5) saturate(0.9)',
+  vivo: 'saturate(2) contrast(1.3)',
+  puntos: 'saturate(1.5) brightness(1.2)',
+  raro: 'invert(1) contrast(1.4)'
+};
+const muestra = document.createElement('canvas');   // copia chiquitita de donde se sacan los colores
+const lapizMuestra = muestra.getContext('2d', { willReadFrequently: true });
+const lapizPuntos = $('puntos').getContext('2d');
+
+function pintarPuntos() {
+  const celda = 16;
+  const columnas = Math.ceil(innerWidth / celda), filas = Math.ceil(innerHeight / celda);
+  if ($('puntos').width !== innerWidth || $('puntos').height !== innerHeight) {
+    $('puntos').width = innerWidth;
+    $('puntos').height = innerHeight;
+  }
+  muestra.width = columnas;
+  muestra.height = filas;
+  const modo = $('modo').value;
+  const origen = modo === 'efectos' ? $('lienzo')
+    : modo === 'particulas' ? $('particulas').querySelector('canvas')
+    : $(modo);
+  if (!origen || !origen.width) return;
+  lapizMuestra.clearRect(0, 0, columnas, filas);
+  lapizMuestra.drawImage(origen, 0, 0, columnas, filas);
+  const datos = lapizMuestra.getImageData(0, 0, columnas, filas).data;
+  lapizPuntos.clearRect(0, 0, innerWidth, innerHeight);
+  for (let y = 0; y < filas; y++) {
+    for (let x = 0; x < columnas; x++) {
+      const i = (y * columnas + x) * 4;
+      const brillo = Math.max(datos[i], datos[i + 1], datos[i + 2]) / 255;
+      lapizPuntos.fillStyle = `rgb(${datos[i]},${datos[i + 1]},${datos[i + 2]})`;
+      lapizPuntos.beginPath();
+      lapizPuntos.arc((x + 0.5) * celda, (y + 0.5) * celda, celda * (0.2 + 0.45 * brillo), 0, Math.PI * 2);
+      lapizPuntos.fill();
+    }
+  }
+}
+
+function aplicarAspecto() {
+  const filtro = `${temas[$('tema').value]} hue-rotate(${$('color').value}deg) saturate(${$('saturacion').value})`;
+  for (const capa of capas()) capa.style.filter = filtro;
+  $('puntos').style.display = $('tema').value === 'puntos' ? 'block' : 'none';
+}
+
+function aplicarIntensidad() {
+  if (volumen) volumen.gain.value = +$('intensidad').value;
+}
+
+$('intensidad').oninput = aplicarIntensidad;
+$('color').oninput = $('saturacion').oninput = $('tema').onchange = aplicarAspecto;
+aplicarAspecto();
+
+// Modo aleatorio: cada 10 segundos mueve las perillas solo.
+let reloj = null;
+const alAzar = (minimo, maximo) => minimo + Math.random() * (maximo - minimo);
+
+function revolver() {
+  const nombresTemas = Object.keys(temas);
+  $('tema').value = nombresTemas[Math.floor(Math.random() * nombresTemas.length)];
+  $('intensidad').value = alAzar(0.8, 3);
+  $('velocidad').value = alAzar(0.5, 1.8);
+  $('color').value = alAzar(0, 360);
+  $('saturacion').value = alAzar(0.8, 2);
+  aplicarIntensidad();
+  aplicarAspecto();
+  $('modo').selectedIndex = Math.floor(Math.random() * $('modo').options.length);
+  aplicarModo();
+  if (visualizador) otroEfecto();
+}
+
+function alternarAleatorio() {
+  if (reloj) { clearInterval(reloj); reloj = null; }
+  else { revolver(); reloj = setInterval(revolver, 10000); }
+  $('aleatorio').textContent = `🎲 Aleatorio: ${reloj ? 'prendido' : 'apagado'} (3·A)`;
+}
+
+function otroTema() {
+  $('tema').selectedIndex = ($('tema').selectedIndex + 1) % $('tema').options.length;
+  aplicarAspecto();
+}
+
+$('aleatorio').onclick = alternarAleatorio;
+$('modo').onchange = aplicarModo;
+$('siguiente').onclick = () => otroEfecto();
+$('completa').onclick = () =>
+  document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+// Cada acción tiene dos atajos: un número y una letra.
+const atajos = [
+  ['1', 'p', () => $('formulario').requestSubmit()],
+  ['2', 'm', () => $('escuchar').click()],
+  ['3', 'a', alternarAleatorio],
+  ['4', 'n', () => visualizador && otroEfecto()],
+  ['5', 'f', () => $('completa').click()],
+  ['6', 't', otroTema],
+  ['7', 'h', () => document.body.classList.toggle('oculto')],
+  ['8', 'v', otroModo]
+];
+const teclas = {};
+for (const [numero, letra, accion] of atajos) teclas[numero] = teclas[letra] = accion;
+addEventListener('keydown', e => {
+  const accion = teclas[e.key.toLowerCase()];
+  if (!accion || e.target.type === 'url' || e.ctrlKey || e.altKey || e.metaKey || e.repeat) return;
+  e.preventDefault();
+  accion();
+});
+addEventListener('resize', () => visualizador && ajustarTamano());
+
+try { iniciar(); }
+catch (error) { console.error(error); estado('No cargó el visualizador. Revisa tu internet o usa Chrome/Edge.'); }
+</script>
+</body>
+</html>
