@@ -39,6 +39,7 @@
     <button>Poner (1·P)</button>
   </form>
   <button id="escuchar">🎧 Que reaccione a la música (2·M)</button>
+  <button id="otra">¿Video bloqueado? Escuchar otra pestaña (9·O)</button>
   <label>Modo <select id="modo">
     <option value="efectos">Psicodélico</option>
     <option value="barras">Barras tipo XP</option>
@@ -111,9 +112,12 @@ function otroEfecto(mezcla = 3) {
 function dibujar(ahora) {
   const delta = Math.min((ahora - (anterior || ahora)) / 1000, 0.1) || 1 / 60;
   anterior = ahora;
-  if (ahora - ultimoCambio > $('cada').value * 1000) otroEfecto();
   requestAnimationFrame(dibujar);
   escuchar();
+  const quieto = medirSilencio(ahora);
+  pausarParticulas(quieto);
+  if (quieto) return;   // sin sonido no se dibuja nada: queda la última imagen, inmóvil
+  if (ahora - ultimoCambio > $('cada').value * 1000) otroEfecto();
   const modo = $('modo').value;
   try {
     if (modo === 'efectos') visualizador.render({ elapsedTime: delta * $('velocidad').value });
@@ -136,6 +140,25 @@ function prepararOido() {
   analizador.smoothingTimeConstant = 0;
   espectro = new Float32Array(analizador.frequencyBinCount);
   volumen.connect(analizador);
+}
+
+// ¿Está sonando algo? Se espera un ratito antes de congelar, para que las barras alcancen a bajar.
+let onda, ultimoSonido = -Infinity;
+function medirSilencio(ahora) {
+  onda = onda || new Float32Array(analizador.fftSize);
+  analizador.getFloatTimeDomainData(onda);
+  let suma = 0;
+  for (const muestraDeOnda of onda) suma += muestraDeOnda * muestraDeOnda;
+  const nivel = Math.sqrt(suma / onda.length) / Math.max(volumen.gain.value, 0.1);
+  if (nivel > 0.003) ultimoSonido = ahora;
+  return ahora - ultimoSonido > 700;
+}
+
+let nubePausada = false;
+function pausarParticulas(quieto) {
+  if (!nube || quieto === nubePausada) return;
+  nubePausada = quieto;
+  if (quieto) nube.pause(); else nube.play();
 }
 
 function fuerzaEntre(desde, hasta) {
@@ -349,13 +372,13 @@ $('formulario').addEventListener('submit', evento => {
   estado(nuevo.aviso);
 });
 
-$('escuchar').addEventListener('click', async () => {
+async function conectarAudio(estaPestana) {
   if (!navigator.mediaDevices?.getDisplayMedia) return estado('Usa Chrome o Edge en computador.');
   try {
     const nuevo = await navigator.mediaDevices.getDisplayMedia({
       video: true,
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
-      preferCurrentTab: true
+      preferCurrentTab: estaPestana
     });
     if (!nuevo.getAudioTracks().length) {
       nuevo.getTracks().forEach(t => t.stop());
@@ -373,7 +396,9 @@ $('escuchar').addEventListener('click', async () => {
   } catch {
     estado('No se dio el permiso para escuchar la pestaña.');
   }
-});
+}
+$('escuchar').onclick = () => conectarAudio(true);
+$('otra').onclick = () => conectarAudio(false);   // para videos que no dejan reproducirse aquí
 
 // Temas: filtros de color que se ponen encima del dibujo.
 const temas = {
@@ -451,7 +476,10 @@ function revolver() {
 
 function alternarAleatorio() {
   if (reloj) { clearInterval(reloj); reloj = null; }
-  else { revolver(); reloj = setInterval(revolver, 10000); }
+  else {
+    revolver();
+    reloj = setInterval(() => { if (performance.now() - ultimoSonido < 700) revolver(); }, 10000);
+  }
   $('aleatorio').textContent = `🎲 Aleatorio: ${reloj ? 'prendido' : 'apagado'} (3·A)`;
 }
 
@@ -474,7 +502,8 @@ const atajos = [
   ['5', 'f', () => $('completa').click()],
   ['6', 't', otroTema],
   ['7', 'h', () => document.body.classList.toggle('oculto')],
-  ['8', 'v', otroModo]
+  ['8', 'v', otroModo],
+  ['9', 'o', () => $('otra').click()]
 ];
 const teclas = {};
 for (const [numero, letra, accion] of atajos) teclas[numero] = teclas[letra] = accion;
