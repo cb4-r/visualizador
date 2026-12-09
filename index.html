@@ -23,6 +23,20 @@
   .fila { display: flex; gap: 8px; }
   .fila button { flex: 1; }
   small { color: #bbb; }
+  #piano { position: fixed; left: 370px; right: 12px; bottom: 12px; padding: 10px; border-radius: 12px;
+           background: rgba(0,0,0,.7); display: grid; gap: 8px; user-select: none; }
+  #teclado { display: flex; gap: 3px; height: 150px; }
+  #teclado button { flex: 1; min-width: 0; padding: 0 0 8px; display: flex; flex-direction: column;
+                    justify-content: flex-end; align-items: center; background: #fff; color: #000; touch-action: none; }
+  #teclado button.negra { background: #222; color: #fff; height: 65%; }
+  #efectosSonido button { touch-action: none; padding: 14px 4px; }
+  #piano button:active, #piano button.sonando { background: #ff2d95; color: #fff; }
+  body.oculto #piano { opacity: 0; pointer-events: none; }
+  #piano { max-height: calc(100vh - 24px); overflow: auto; }
+  #vuelta { width: 100%; }
+  #pistas .fila { margin-top: 4px; align-items: center; }
+  #pistas span { flex: 2; }
+  @media (max-width: 750px) { #piano { left: 12px; top: 12px; bottom: auto; z-index: 1; } }
 </style>
 </head>
 <body>
@@ -33,6 +47,20 @@
 <div id="particulas" hidden></div>
 <canvas id="puntos"></canvas>
 
+<div id="piano" hidden>
+  <div id="teclado"></div>
+  <div id="efectosSonido" class="fila"></div>
+  <div class="fila">
+    <button id="grabar" type="button">⏺ Grabar (R)</button>
+    <button id="reproducir" type="button">▶ Reproducir (espacio)</button>
+    <button id="deshacer" type="button">↩ Deshacer (borrar)</button>
+    <button id="limpiar" type="button">🗑 Borrar todo</button>
+  </div>
+  <progress id="vuelta" max="1" value="0"></progress>
+  <div id="pistas"></div>
+  <small>Con el teclado: A a Ñ teclas blancas, fila de arriba las negras, Z a B los efectos.</small>
+</div>
+
 <div id="panel">
   <iframe id="video" allow="autoplay; encrypted-media" title="Reproductor"></iframe>
   <form id="formulario" class="fila">
@@ -41,6 +69,7 @@
   </form>
   <button id="escuchar">🎧 Que reaccione a la música (2·M)</button>
   <button id="otra">¿Video bloqueado? Escuchar otra pestaña (9·O)</button>
+  <button id="tocar">🎹 Tocar (0·Q)</button>
   <label>Modo <select id="modo">
     <option value="ritmo">Ritmo</option>
     <option value="efectos">Psicodélico</option>
@@ -596,6 +625,199 @@ $('modo').onchange = aplicarModo;
 $('siguiente').onclick = () => otroEfecto();
 $('completa').onclick = () =>
   document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+// ---------- Instrumento: sonidos hechos aquí mismo, sin archivos ni librerías ----------
+// El sonido va a los parlantes y también al visualizador.
+// "momento" permite dejar un sonido programado para más adelante (lo usa el bucle).
+let momento = null;
+const cuando = () => momento ?? audio.currentTime;
+
+function salida(volumenNota, duracion) {
+  const g = audio.createGain();
+  g.gain.setValueAtTime(volumenNota, cuando());
+  g.gain.exponentialRampToValueAtTime(0.001, cuando() + duracion);
+  g.connect(audio.destination);
+  g.connect(volumen);
+  return g;
+}
+
+function oscilador(forma, desde, hasta, volumenNota, duracion) {
+  const o = audio.createOscillator();
+  o.type = forma;
+  o.frequency.setValueAtTime(desde, cuando());
+  o.frequency.exponentialRampToValueAtTime(hasta, cuando() + duracion);
+  o.connect(salida(volumenNota, duracion));
+  o.start(cuando());
+  o.stop(cuando() + duracion);
+}
+
+function ruido(tipoFiltro, frecuencia, volumenNota, duracion) {
+  const datos = audio.createBuffer(1, audio.sampleRate * duracion, audio.sampleRate);
+  const canal = datos.getChannelData(0);
+  for (let i = 0; i < canal.length; i++) canal[i] = Math.random() * 2 - 1;
+  const origen = audio.createBufferSource(), filtro = audio.createBiquadFilter();
+  origen.buffer = datos;
+  filtro.type = tipoFiltro;
+  filtro.frequency.value = frecuencia;
+  origen.connect(filtro).connect(salida(volumenNota, duracion));
+  origen.start(cuando());
+}
+
+function nota(semitonos) {
+  const f = 261.63 * Math.pow(2, semitonos / 12);   // 0 = Do central
+  oscilador('triangle', f, f, 0.35, 1.2);
+  oscilador('sine', f * 2, f * 2, 0.1, 0.6);
+}
+
+const sonidos = {}, programar = {};
+function agregarSonido(contenedor, tecla, nombre, sonar, clase = '') {
+  const boton = document.createElement('button');
+  boton.type = 'button';
+  boton.className = clase;
+  boton.textContent = `${nombre} ${tecla.toUpperCase()}`;
+  const iluminar = () => {
+    boton.classList.add('sonando');
+    setTimeout(() => boton.classList.remove('sonando'), 150);
+  };
+  sonidos[tecla] = () => {       // tocado en vivo
+    if (!audio) return;
+    audio.resume();
+    sonar();
+    iluminar();
+    anotar(tecla);
+  };
+  programar[tecla] = hora => {   // repetido por el bucle
+    momento = hora;
+    sonar();
+    momento = null;
+    setTimeout(iluminar, Math.max(0, (hora - audio.currentTime) * 1000));
+  };
+  boton.onpointerdown = sonidos[tecla];
+  $(contenedor).append(boton);
+}
+
+[['a', 'Do'], ['w', 'Do#'], ['s', 'Re'], ['e', 'Re#'], ['d', 'Mi'], ['f', 'Fa'], ['t', 'Fa#'], ['g', 'Sol'],
+ ['y', 'Sol#'], ['h', 'La'], ['u', 'La#'], ['j', 'Si'], ['k', 'Do'], ['o', 'Do#'], ['l', 'Re'], ['p', 'Re#'], ['ñ', 'Mi']]
+  .forEach(([tecla, nombre], semitonos) =>
+    agregarSonido('teclado', tecla, nombre, () => nota(semitonos), nombre.includes('#') ? 'negra' : ''));
+
+agregarSonido('efectosSonido', 'z', '🥁 Bombo', () => oscilador('sine', 160, 45, 0.9, 0.35));
+agregarSonido('efectosSonido', 'x', '👏 Caja', () => ruido('bandpass', 1800, 0.7, 0.2));
+agregarSonido('efectosSonido', 'c', '✨ Platillo', () => ruido('highpass', 7000, 0.5, 0.4));
+agregarSonido('efectosSonido', 'v', '🔫 Láser', () => oscilador('sawtooth', 1500, 100, 0.2, 0.4));
+agregarSonido('efectosSonido', 'b', '🫧 Burbuja', () => oscilador('sine', 250, 1200, 0.4, 0.15));
+
+// ---------- Bucle: la primera grabación fija el largo; las siguientes se suman como capas ----------
+let pistas = [], grabando = null, largo = 0, inicio = 0, andando = false, programadoHasta = 0, primeraNota = null;
+
+function anotar(tecla) {
+  if (!grabando) return;
+  if (!largo) {
+    primeraNota ??= audio.currentTime;   // el bucle empieza en tu primera nota
+    grabando.notas.push({ tecla, en: audio.currentTime - primeraNota });
+  } else {
+    // Se descuenta el retraso de los parlantes, para que quede donde lo escuchaste.
+    const t = audio.currentTime - (audio.outputLatency || 0) - inicio;
+    grabando.notas.push({ tecla, en: ((t % largo) + largo) % largo });
+  }
+}
+
+function arrancar() {
+  inicio = programadoHasta = audio.currentTime + 0.05;
+  andando = true;
+}
+
+function alternarGrabacion() {
+  audio.resume();
+  if (!grabando) {
+    grabando = { notas: [], muda: false };
+    primeraNota = null;
+    if (largo) {
+      pistas.push(grabando);
+      if (!andando) arrancar();
+    }
+  } else {
+    if (!largo && grabando.notas.length) {
+      largo = Math.max(0.5, audio.currentTime - primeraNota);
+      pistas.push(grabando);
+      arrancar();
+    }
+    pistas = pistas.filter(p => p.notas.length);
+    grabando = null;
+  }
+  mostrarBucle();
+}
+
+function alternarReproduccion() {
+  if (grabando) alternarGrabacion();
+  else if (andando) andando = false;
+  else if (largo) { audio.resume(); arrancar(); }
+  mostrarBucle();
+}
+
+function quitarPista(pista) {
+  pistas = pistas.filter(p => p !== pista);
+  if (!pistas.length) { largo = 0; andando = false; grabando = null; }
+  mostrarBucle();
+}
+
+function deshacer() {
+  if (grabando && !largo) grabando = null;
+  else { const ultima = pistas.at(-1); if (ultima === grabando) grabando = null; quitarPista(ultima); }
+  mostrarBucle();
+}
+
+function limpiarBucle() {
+  pistas = []; grabando = null; largo = 0; andando = false;
+  mostrarBucle();
+}
+
+function mostrarBucle() {
+  $('grabar').textContent = grabando ? '⏹ Terminar (R)' : largo ? '⏺ Sumar capa (R)' : '⏺ Grabar (R)';
+  $('reproducir').textContent = andando ? '⏸ Parar (espacio)' : '▶ Reproducir (espacio)';
+  $('pistas').replaceChildren(...pistas.map((pista, i) => {
+    const fila = document.createElement('div'), nombre = document.createElement('span');
+    const silenciar = document.createElement('button'), borrar = document.createElement('button');
+    fila.className = 'fila';
+    nombre.textContent = `Pista ${i + 1}${pista === grabando ? ' (grabando…)' : ''}`;
+    silenciar.textContent = pista.muda ? '🔇 Muda' : '🔊 Suena';
+    silenciar.onclick = () => { pista.muda = !pista.muda; mostrarBucle(); };
+    borrar.textContent = '✖ Quitar';
+    borrar.onclick = () => { if (pista === grabando) grabando = null; quitarPista(pista); };
+    fila.append(nombre, silenciar, borrar);
+    return fila;
+  }));
+}
+
+// Cada 25 ms deja programadas las notas que vienen, así el ritmo no se corre.
+setInterval(() => {
+  if (!andando) { $('vuelta').value = 0; return; }
+  const hasta = audio.currentTime + 0.15;
+  for (const pista of pistas) {
+    if (pista.muda) continue;
+    for (const { tecla, en } of pista.notas) {
+      let n = Math.max(0, Math.ceil((programadoHasta - inicio - en) / largo));
+      for (; inicio + en + n * largo < hasta; n++) {
+        const hora = inicio + en + n * largo;
+        if (hora >= programadoHasta) programar[tecla](hora);
+      }
+    }
+  }
+  programadoHasta = hasta;
+  $('vuelta').value = (Math.max(0, audio.currentTime - inicio) % largo) / largo;
+}, 25);
+
+$('grabar').onclick = alternarGrabacion;
+$('reproducir').onclick = alternarReproduccion;
+$('deshacer').onclick = deshacer;
+$('limpiar').onclick = limpiarBucle;
+const controlesBucle = { r: alternarGrabacion, ' ': alternarReproduccion, backspace: deshacer };
+
+function alternarPiano() {
+  $('piano').hidden = !$('piano').hidden;
+  $('tocar').textContent = $('piano').hidden ? '🎹 Tocar (0·Q)' : '🎹 Cerrar piano (0·Q)';
+}
+$('tocar').onclick = alternarPiano;
+
 // Cada acción tiene dos atajos: un número y una letra.
 const atajos = [
   ['1', 'p', () => $('formulario').requestSubmit()],
@@ -606,12 +828,17 @@ const atajos = [
   ['6', 't', otroTema],
   ['7', 'h', () => document.body.classList.toggle('oculto')],
   ['8', 'v', otroModo],
-  ['9', 'o', () => $('otra').click()]
+  ['9', 'o', () => $('otra').click()],
+  ['0', 'q', alternarPiano]
 ];
 const teclas = {};
 for (const [numero, letra, accion] of atajos) teclas[numero] = teclas[letra] = accion;
 addEventListener('keydown', e => {
-  const accion = teclas[e.key.toLowerCase()];
+  const tecla = e.key.toLowerCase();
+  // Con el piano abierto las letras tocan; los números siguen siendo atajos, y Q lo cierra.
+  const tocando = !$('piano').hidden && /^[a-zñ]$/.test(tecla) && tecla !== 'q';
+  const control = !$('piano').hidden && controlesBucle[tecla];
+  const accion = control || (tocando ? sonidos[tecla] : teclas[tecla]);
   if (!accion || e.target.type === 'url' || e.ctrlKey || e.altKey || e.metaKey || e.repeat) return;
   e.preventDefault();
   accion();
